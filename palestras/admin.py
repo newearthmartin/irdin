@@ -111,6 +111,7 @@ class AudioTrackAdmin(admin.ModelAdmin):
     def clear_transcription(self, request, queryset):
         count = queryset.exclude(transcribed_on=None).update(
             transcription="",
+            transcription_search=None,
             transcription_timecoded="",
             transcription_method="",
             transcribed_on=None,

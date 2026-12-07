@@ -1,14 +1,14 @@
 import logging
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.http import HttpResponse, JsonResponse, Http404
 from django.utils.html import escape
 
 logger = logging.getLogger("palestras")
 
 from .db_functions import strip_accents
-from .models import Author, Palestra
+from .models import AudioTrack, Author, Palestra
 
 FRONTEND_INDEX = settings.BASE_DIR / "static" / "frontend" / "index.html"
 
@@ -60,9 +60,10 @@ def _author_data(author):
     }
 
 
-def _find_snippet(text, words, max_len=200):
+def _find_snippet(text, words, max_len=200, normalized=None):
     """Return a snippet of text around the first matching word."""
-    normalized = strip_accents(text)
+    if normalized is None or len(normalized) != len(text):
+        normalized = strip_accents(text)
     best_idx = -1
     for w in words:
         idx = normalized.find(strip_accents(w))
@@ -183,23 +184,30 @@ def search(request):
     words = query.split() if query else []
     fields = request.GET.getlist("fields")
 
-    FIELD_MAP = {
-        "title": "title__unaccent_icontains",
-        "description": "description__unaccent_icontains",
-        "categories": "categories__unaccent_icontains",
-        "tags": "tags__unaccent_icontains",
-        "track_name": "tracks__name__unaccent_icontains",
-        "transcriptions": "tracks__transcription__unaccent_icontains",
-    }
+    PALESTRA_FIELDS = ("title", "description", "categories", "tags")
+    TRACK_FIELDS = ("track_name", "transcriptions")
+    all_fields = PALESTRA_FIELDS + TRACK_FIELDS
+    active_fields = [f for f in all_fields if f in fields] if fields else list(all_fields)
 
-    active_fields = {k: v for k, v in FIELD_MAP.items() if k in fields} if fields else FIELD_MAP
-
-    qs = Palestra.objects.prefetch_related("authors", "tracks")
+    track_qs = AudioTrack.objects.only("id", "palestra_id", "name", "transcription", "transcription_search")
+    qs = Palestra.objects.prefetch_related("authors", Prefetch("tracks", queryset=track_qs))
 
     for word in words:
+        norm = strip_accents(word)
         word_q = Q()
-        for lookup in active_fields.values():
-            word_q |= Q(**{lookup: word})
+        for field in active_fields:
+            if field in PALESTRA_FIELDS:
+                word_q |= Q(**{f"{field}__unaccent_icontains": word})
+        # Track matches use correlated EXISTS instead of joins: one join per word
+        # multiplies rows (tracks^words) and forces a DISTINCT over the result.
+        track_q = Q()
+        if "track_name" in active_fields:
+            track_q |= Q(name__unaccent_icontains=word)
+        if "transcriptions" in active_fields:
+            # transcription_search is already lowercased and unaccented.
+            track_q |= Q(transcription_search__contains=norm)
+        if track_q:
+            word_q |= Q(Exists(AudioTrack.objects.filter(track_q, palestra=OuterRef("pk"))))
         qs = qs.filter(word_q)
 
     if author_slugs:
@@ -226,7 +234,7 @@ def search(request):
             matching_raw = {raw for raw in all_raw if {v.strip() for v in raw.split(",")} & selected_set}
             qs = qs.filter(**{f"{field}__in": matching_raw}) if matching_raw else qs.none()
 
-    qs = qs.distinct()
+    qs = qs.distinct().order_by("id")
     total = qs.count()
     pages = max(1, (total + per_page - 1) // per_page)
     page = max(1, min(page, pages))
@@ -242,7 +250,7 @@ def search(request):
         for track in p.tracks.all():
             has_transcription_snippet = False
             if search_transcriptions and track.transcription:
-                snippet = _find_snippet(track.transcription, words)
+                snippet = _find_snippet(track.transcription, words, normalized=track.transcription_search)
                 if snippet:
                     has_transcription_snippet = True
                     transcription_snippets.append(
@@ -264,7 +272,7 @@ def search(request):
                 "tags": p.tags,
                 "language": p.language,
                 "authors": [_author_data(a) for a in p.authors.all()],
-                "track_count": p.tracks.count(),
+                "track_count": len(p.tracks.all()),
                 "matching_track_names": matching_track_names,
                 "transcription_snippets": transcription_snippets,
             }

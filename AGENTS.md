@@ -48,7 +48,7 @@ uv run python manage.py extract_concepts    # Extract concepts from transcriptio
 
 - `Author`: name, slug, photo (ImageField), wikipedia_search
 - `Palestra`: title, slug, url, description, sku, categories, tags, weight, dimensions, media_format, authors (M2M), scraped_on (DateTimeField)
-- `AudioTrack`: palestra (FK), name, mp3_url, local_path (FileField, set when downloaded), transcription, transcription_timecoded, transcription_method, transcribed_on, concepts (JSONField)
+- `AudioTrack`: palestra (FK), name, mp3_url, local_path (FileField, set when downloaded), transcription, transcription_search (unaccented lowercase copy, synced on save), transcription_timecoded, transcription_method, transcribed_on, concepts (JSONField)
 
 ## Conventions
 
